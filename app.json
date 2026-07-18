@@ -1,0 +1,10 @@
+{
+  "name": "Bali",
+  "displayName": "Bali",
+  "android": {
+    "package": "com.bali.erp"
+  },
+  "ios": {
+    "bundleIdentifier": "com.bali.erp"
+  }
+}
