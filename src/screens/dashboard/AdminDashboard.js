@@ -52,6 +52,8 @@ const getStatusColor = status => STATUS_COLORS[normalize(status)] || '#64748b';
 const getPriorityColor = priority =>
   PRIORITY_COLORS[normalize(priority)] || '#64748b';
 
+const getApiUserId = user => user?.id ?? user?.user_id;
+
 const getIssueLabel = ticket =>
   normalize(
     ticket.issue_type ||
@@ -515,7 +517,10 @@ const AdminDashboard = () => {
   const [filterStatus, setFilterStatus] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const { data, isLoading, isFetching, refetch } = useGetTicketsQuery();
+  const { data, isLoading, isFetching, refetch } = useGetTicketsQuery({
+    user_id: getApiUserId(user),
+    role_id: user?.role_id,
+  });
   const tickets = data?.data || [];
 
   const statusCounts = useMemo(
