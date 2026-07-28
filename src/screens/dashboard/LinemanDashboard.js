@@ -4,18 +4,25 @@ import {
   Text,
   StyleSheet,
   FlatList,
+  ScrollView,
   TouchableOpacity,
   RefreshControl,
   ActivityIndicator,
   StatusBar,
   TextInput,
+  Alert,
+  Modal,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Icon from "react-native-vector-icons/Ionicons";
 import { useSelector, useDispatch } from "react-redux";
 import { selectCurrentUser, logout } from "@store/slices/authSlice";
 import { useTheme } from "@config/useTheme";
-import { useGetTicketsQuery } from "@api/ticketApi";
+import {
+  useGetTicketsQuery,
+  usePickupTicketMutation,
+  useUpdateTicketStatusMutation,
+} from "@api/ticketApi";
 
 const DASHBOARD_HEADER_COLOR = "#0B0F14";
 
@@ -26,6 +33,8 @@ const STATUS_COLORS = {
   Closed: "#64748b",
   "In Progress": "#7c3aed",
   "On Hold": "#ef4444",
+  Started: "#2563eb",
+  Completed: "#16a34a",
 };
 
 const PRIORITY_COLORS = {
@@ -44,6 +53,15 @@ const STATUS_OPTIONS = [
   "Resolved",
   "Closed",
 ];
+
+const TICKET_VIEW_TABS = [
+  { id: 0, label: "Dashboard" },
+  { id: 2, label: "Pickup Tickets" },
+  { id: 1, label: "My Tickets" },
+  { id: 3, label: "All" },
+];
+
+const LINEMAN_STATUS_OPTIONS = ["Started", "Completed", "On Hold"];
 
 const normalize = (value) => String(value || "").trim();
 
@@ -310,10 +328,20 @@ const FilterPill = ({ label, count, active, color, theme, onPress }) => (
   </TouchableOpacity>
 );
 
-const LinemanTicketCard = ({ item, theme }) => {
+const LinemanTicketCard = ({
+  item,
+  theme,
+  showPickupBtn,
+  onPickupPress,
+  showStatusBtn,
+  onStatusPress,
+}) => {
   const status = normalize(item.status);
+  const linemanStatus = normalize(item.lineman_status);
   const priority = normalize(item.priority) || "Medium";
+
   const statusColor = getStatusColor(status);
+  const linemanStatusColor = getStatusColor(linemanStatus);
   const priorityColor = getPriorityColor(priority);
   const createdDate = item.created_date?.split(" ")[0] || "No date";
 
@@ -340,15 +368,34 @@ const LinemanTicketCard = ({ item, theme }) => {
               {createdDate}
             </Text>
           </View>
-          <View
-            style={[
-              styles.statusBadge,
-              { backgroundColor: `${statusColor}18` },
-            ]}
-          >
-            <Text style={[styles.statusText, { color: statusColor }]}>
-              {status || "Unknown"}
-            </Text>
+          <View style={styles.statusBadgesRow}>
+            {status ? (
+              <View
+                style={[
+                  styles.statusBadge,
+                  { backgroundColor: `${statusColor}18` },
+                ]}
+              >
+                <Text style={[styles.statusText, { color: statusColor }]}>
+                  {status}
+                </Text>
+              </View>
+            ) : null}
+
+            {linemanStatus ? (
+              <View
+                style={[
+                  styles.statusBadge,
+                  { backgroundColor: `${linemanStatusColor}18` },
+                ]}
+              >
+                <Text
+                  style={[styles.statusText, { color: linemanStatusColor }]}
+                >
+                  {linemanStatus}
+                </Text>
+              </View>
+            ) : null}
           </View>
         </View>
 
@@ -437,6 +484,34 @@ const LinemanTicketCard = ({ item, theme }) => {
             </Text>
           </View>
         ) : null}
+
+        {showPickupBtn ? (
+          <TouchableOpacity
+            style={[
+              styles.pickupBtn,
+              { backgroundColor: theme.colors.primary },
+            ]}
+            onPress={() => onPickupPress?.(item)}
+            activeOpacity={0.82}
+          >
+            <Icon name="hand-left-outline" size={16} color="#fff" />
+            <Text style={styles.pickupBtnText}>Pickup Ticket</Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {showStatusBtn ? (
+          <TouchableOpacity
+            style={[
+              styles.pickupBtn,
+              { backgroundColor: theme.colors.primary },
+            ]}
+            onPress={() => onStatusPress?.(item)}
+            activeOpacity={0.82}
+          >
+            <Icon name="options-outline" size={16} color="#fff" />
+            <Text style={styles.pickupBtnText}>Status</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     </View>
   );
@@ -447,12 +522,79 @@ const LinemanDashboard = () => {
   const dispatch = useDispatch();
   const user = useSelector(selectCurrentUser);
 
+  const [activeViewStatus, setActiveViewStatus] = useState(0);
   const [filterStatus, setFilterStatus] = useState("All");
   const [searchQuery, setSearchQuery] = useState("");
+
+  const activeTabObj = useMemo(
+    () => TICKET_VIEW_TABS.find((tab) => tab.id === activeViewStatus),
+    [activeViewStatus],
+  );
+  const isPickupTab = activeTabObj?.label === "Pickup Tickets";
+  const isMyTicketsTab = activeTabObj?.label === "My Tickets";
+
+  const [isStatusModalVisible, setIsStatusModalVisible] = useState(false);
+  const [selectedTicket, setSelectedTicket] = useState(null);
+  const [selectedStatus, setSelectedStatus] = useState("Started");
+  const [statusComment, setStatusComment] = useState("");
+
+  const [customAlert, setCustomAlert] = useState({
+    visible: false,
+    title: "",
+    message: "",
+    type: "info",
+    onConfirm: null,
+    onCancel: null,
+    confirmText: "OK",
+    cancelText: "",
+  });
+
+  const showAlert = useCallback((title, message, type = "info") => {
+    setCustomAlert({
+      visible: true,
+      title,
+      message,
+      type,
+      confirmText: "OK",
+      cancelText: "",
+      onConfirm: () => setCustomAlert((prev) => ({ ...prev, visible: false })),
+      onCancel: null,
+    });
+  }, []);
+
+  const showConfirm = useCallback(
+    (
+      title,
+      message,
+      onConfirmCallback,
+      confirmText = "Confirm",
+      cancelText = "Cancel",
+    ) => {
+      setCustomAlert({
+        visible: true,
+        title,
+        message,
+        type: "confirm",
+        confirmText,
+        cancelText,
+        onConfirm: () => {
+          setCustomAlert((prev) => ({ ...prev, visible: false }));
+          onConfirmCallback?.();
+        },
+        onCancel: () => setCustomAlert((prev) => ({ ...prev, visible: false })),
+      });
+    },
+    [],
+  );
+
+  const [pickupTicket, { isLoading: isPickingUp }] = usePickupTicketMutation();
+  const [updateTicketStatus, { isLoading: isUpdatingStatus }] =
+    useUpdateTicketStatusMutation();
 
   const { data, isLoading, isFetching, refetch } = useGetTicketsQuery({
     user_id: getApiUserId(user),
     role_id: user?.role_id,
+    ticket_view_status: activeViewStatus,
   });
 
   const tickets = data?.data || [];
@@ -531,9 +673,111 @@ const LinemanDashboard = () => {
 
   const handleLogout = () => dispatch(logout());
 
+  const handlePickupTicket = useCallback(
+    (ticket) => {
+      const ticketId = ticket?.id ?? ticket?.ticket_id;
+      const apiUserId = getApiUserId(user);
+
+      showConfirm(
+        "Pickup Ticket",
+        `Are you sure you want to pick up ticket #${ticket?.ticket_id || ticketId}?`,
+        async () => {
+          try {
+            const res = await pickupTicket({
+              id: ticketId,
+              user_id: apiUserId,
+            }).unwrap();
+
+            showAlert(
+              "Success",
+              res?.message || "Ticket picked up successfully!",
+              "success",
+            );
+          } catch (error) {
+            showAlert(
+              "Error",
+              error?.data?.message ||
+                error?.message ||
+                "Failed to pick up ticket.",
+              "error",
+            );
+          }
+        },
+        "Confirm Pickup",
+        "Cancel",
+      );
+    },
+    [pickupTicket, user, showConfirm, showAlert],
+  );
+
+  const handleOpenStatusModal = useCallback((ticket) => {
+    setSelectedTicket(ticket);
+    const currentStatus = normalize(ticket?.status);
+    if (LINEMAN_STATUS_OPTIONS.includes(currentStatus)) {
+      setSelectedStatus(currentStatus);
+    } else {
+      setSelectedStatus("Started");
+    }
+    setStatusComment(ticket?.lineman_comments || "");
+    setIsStatusModalVisible(true);
+  }, []);
+
+  const handleCloseStatusModal = () => {
+    setIsStatusModalVisible(false);
+    setSelectedTicket(null);
+    setStatusComment("");
+  };
+
+  const handleSubmitStatusUpdate = async () => {
+    if (!selectedTicket) return;
+
+    const ticketId = selectedTicket.id ?? selectedTicket.ticket_id;
+    const apiUserId = getApiUserId(user);
+
+    try {
+      const res = await updateTicketStatus({
+        id: ticketId,
+        user_id: apiUserId,
+        lineman_status: selectedStatus,
+        lineman_comments: statusComment,
+      }).unwrap();
+
+      handleCloseStatusModal();
+
+      showAlert(
+        "Success",
+        res?.message || "Status updated successfully!",
+        "success",
+      );
+    } catch (error) {
+      showAlert(
+        "Error",
+        error?.data?.message ||
+          error?.message ||
+          "Failed to update ticket status.",
+        "error",
+      );
+    }
+  };
+
   const renderTicket = useCallback(
-    ({ item }) => <LinemanTicketCard item={item} theme={theme} />,
-    [theme],
+    ({ item }) => (
+      <LinemanTicketCard
+        item={item}
+        theme={theme}
+        showPickupBtn={isPickupTab}
+        onPickupPress={handlePickupTicket}
+        showStatusBtn={isMyTicketsTab}
+        onStatusPress={handleOpenStatusModal}
+      />
+    ),
+    [
+      theme,
+      isPickupTab,
+      isMyTicketsTab,
+      handlePickupTicket,
+      handleOpenStatusModal,
+    ],
   );
 
   const renderHero = () => (
@@ -570,129 +814,180 @@ const LinemanDashboard = () => {
 
   const renderHeader = () => (
     <>
-      <View style={styles.summaryGrid}>
-        <StatCard
-          label="Active"
-          value={stats.active}
-          helper="Open + pending"
-          icon="pulse-outline"
-          color="#2563eb"
-          theme={theme}
-        />
-        <StatCard
-          label="Priority"
-          value={stats.highPriority}
-          helper="High / critical"
-          icon="flame-outline"
-          color="#dc2626"
-          theme={theme}
-        />
-        <StatCard
-          label="Resolved"
-          value={stats.resolved}
-          helper="Completed"
-          icon="checkmark-done-outline"
-          color="#16a34a"
-          theme={theme}
-        />
-      </View>
-
-      <View style={styles.analyticsWrap}>
-        <StatusStrip
-          statusCounts={statusCounts}
-          total={stats.total}
-          theme={theme}
-        />
-        <PriorityPanel
-          priorityCounts={priorityCounts}
-          total={stats.total}
-          theme={theme}
-        />
-        <ServicePanel tickets={tickets} theme={theme} />
-      </View>
-
-      <View
-        style={[
-          styles.searchWrap,
-          {
-            backgroundColor: theme.colors.card || theme.colors.surface,
-            borderColor: theme.colors.border,
-          },
-        ]}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.viewTabScroll}
       >
-        <Icon
-          name="search-outline"
-          size={18}
-          color={theme.colors.textSecondary}
-        />
-        <TextInput
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          placeholder="Search ticket, customer, address"
-          placeholderTextColor={theme.colors.textSecondary}
-          style={[styles.searchInput, { color: theme.colors.text }]}
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        {searchQuery ? (
-          <TouchableOpacity
-            onPress={() => setSearchQuery("")}
-            style={styles.clearBtn}
+        {TICKET_VIEW_TABS.map((tab) => {
+          const active = activeViewStatus === tab.id;
+          return (
+            <TouchableOpacity
+              key={tab.id}
+              style={[
+                styles.viewTabBtn,
+                {
+                  backgroundColor: active
+                    ? theme.colors.primary
+                    : theme.colors.card || theme.colors.surface,
+                  borderColor: active
+                    ? theme.colors.primary
+                    : theme.colors.border,
+                },
+              ]}
+              onPress={() => setActiveViewStatus(tab.id)}
+              activeOpacity={0.8}
+            >
+              <Text
+                style={[
+                  styles.viewTabText,
+                  {
+                    color: active ? "#fff" : theme.colors.textSecondary,
+                    fontWeight: active ? "800" : "600",
+                  },
+                ]}
+              >
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      {activeViewStatus === 0 ? (
+        <>
+          <View style={styles.summaryGrid}>
+            <StatCard
+              label="Active"
+              value={stats.active}
+              helper="Open + pending"
+              icon="pulse-outline"
+              color="#2563eb"
+              theme={theme}
+            />
+            <StatCard
+              label="Priority"
+              value={stats.highPriority}
+              helper="High / critical"
+              icon="flame-outline"
+              color="#dc2626"
+              theme={theme}
+            />
+            <StatCard
+              label="Resolved"
+              value={stats.resolved}
+              helper="Completed"
+              icon="checkmark-done-outline"
+              color="#16a34a"
+              theme={theme}
+            />
+          </View>
+
+          <View style={styles.analyticsWrap}>
+            <StatusStrip
+              statusCounts={statusCounts}
+              total={stats.total}
+              theme={theme}
+            />
+            <PriorityPanel
+              priorityCounts={priorityCounts}
+              total={stats.total}
+              theme={theme}
+            />
+            <ServicePanel tickets={tickets} theme={theme} />
+          </View>
+        </>
+      ) : (
+        <>
+          <View
+            style={[
+              styles.searchWrap,
+              {
+                backgroundColor: theme.colors.card || theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
           >
             <Icon
-              name="close-circle"
+              name="search-outline"
               size={18}
               color={theme.colors.textSecondary}
             />
-          </TouchableOpacity>
-        ) : null}
-      </View>
-
-      <FlatList
-        data={STATUS_OPTIONS}
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyExtractor={(item) => item}
-        contentContainerStyle={styles.filterList}
-        renderItem={({ item }) => (
-          <FilterPill
-            label={item}
-            count={statusCounts[item] || 0}
-            active={filterStatus === item}
-            color={item === "All" ? theme.colors.primary : getStatusColor(item)}
-            theme={theme}
-            onPress={() => setFilterStatus(item)}
-          />
-        )}
-      />
-
-      <View style={styles.sectionRow}>
-        <View>
-          <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
-            Assigned Tickets
-          </Text>
-          <Text
-            style={[styles.sectionSub, { color: theme.colors.textSecondary }]}
-          >
-            Showing {filteredTickets.length} of {tickets.length}
-          </Text>
-        </View>
-        {isLoading ? (
-          <ActivityIndicator size="small" color={theme.colors.primary} />
-        ) : (
-          <TouchableOpacity
-            onPress={refetch}
-            style={styles.refreshBtn}
-            activeOpacity={0.82}
-          >
-            <Icon
-              name="refresh-outline"
-              size={18}
-              color={theme.colors.primary}
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search ticket, customer, address"
+              placeholderTextColor={theme.colors.textSecondary}
+              style={[styles.searchInput, { color: theme.colors.text }]}
+              autoCapitalize="none"
+              autoCorrect={false}
             />
-          </TouchableOpacity>
-        )}
-      </View>
+            {searchQuery ? (
+              <TouchableOpacity
+                onPress={() => setSearchQuery("")}
+                style={styles.clearBtn}
+              >
+                <Icon
+                  name="close-circle"
+                  size={18}
+                  color={theme.colors.textSecondary}
+                />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          <FlatList
+            data={STATUS_OPTIONS}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyExtractor={(item) => item}
+            contentContainerStyle={styles.filterList}
+            renderItem={({ item }) => (
+              <FilterPill
+                label={item}
+                count={statusCounts[item] || 0}
+                active={filterStatus === item}
+                color={
+                  item === "All" ? theme.colors.primary : getStatusColor(item)
+                }
+                theme={theme}
+                onPress={() => setFilterStatus(item)}
+              />
+            )}
+          />
+
+          <View style={styles.sectionRow}>
+            <View>
+              <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
+                {activeTabObj?.label || "Tickets"}
+              </Text>
+              <Text
+                style={[
+                  styles.sectionSub,
+                  { color: theme.colors.textSecondary },
+                ]}
+              >
+                Showing {filteredTickets.length} of {tickets.length}
+              </Text>
+            </View>
+            {isLoading ? (
+              <ActivityIndicator size="small" color={theme.colors.primary} />
+            ) : (
+              <TouchableOpacity
+                onPress={refetch}
+                style={styles.refreshBtn}
+                activeOpacity={0.82}
+              >
+                <Icon
+                  name="refresh-outline"
+                  size={18}
+                  color={theme.colors.primary}
+                />
+              </TouchableOpacity>
+            )}
+          </View>
+        </>
+      )}
     </>
   );
 
@@ -709,7 +1004,7 @@ const LinemanDashboard = () => {
       {renderHero()}
       <FlatList
         style={{ backgroundColor: theme.colors.background }}
-        data={filteredTickets}
+        data={activeViewStatus === 0 ? [] : filteredTickets}
         keyExtractor={(item) => String(item.id || item.ticket_id)}
         renderItem={renderTicket}
         refreshControl={
@@ -722,7 +1017,7 @@ const LinemanDashboard = () => {
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={renderHeader}
         ListEmptyComponent={
-          !isLoading ? (
+          !isLoading && activeViewStatus !== 0 ? (
             <View style={styles.emptyWrap}>
               <View
                 style={[
@@ -751,6 +1046,269 @@ const LinemanDashboard = () => {
           ) : null
         }
       />
+
+      <Modal
+        visible={isStatusModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={handleCloseStatusModal}
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: theme.colors.card || theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: theme.colors.text }]}>
+                Update Ticket Status
+              </Text>
+              <TouchableOpacity onPress={handleCloseStatusModal}>
+                <Icon
+                  name="close"
+                  size={20}
+                  color={theme.colors.textSecondary}
+                />
+              </TouchableOpacity>
+            </View>
+
+            {selectedTicket ? (
+              <Text
+                style={[
+                  styles.modalSub,
+                  { color: theme.colors.textSecondary },
+                ]}
+              >
+                Ticket #{selectedTicket.ticket_id || selectedTicket.id} -{" "}
+                {selectedTicket.customer_name}
+              </Text>
+            ) : null}
+
+            <Text style={[styles.inputLabel, { color: theme.colors.text }]}>
+              Select Status
+            </Text>
+            <View style={styles.statusDropdownWrap}>
+              {LINEMAN_STATUS_OPTIONS.map((statusOpt) => {
+                const isSelected = selectedStatus === statusOpt;
+                return (
+                  <TouchableOpacity
+                    key={statusOpt}
+                    style={[
+                      styles.statusDropdownOption,
+                      {
+                        backgroundColor: isSelected
+                          ? `${theme.colors.primary}18`
+                          : "transparent",
+                        borderColor: isSelected
+                          ? theme.colors.primary
+                          : theme.colors.border,
+                      },
+                    ]}
+                    onPress={() => setSelectedStatus(statusOpt)}
+                    activeOpacity={0.8}
+                  >
+                    <Icon
+                      name={
+                        isSelected ? "radio-button-on" : "radio-button-off"
+                      }
+                      size={18}
+                      color={
+                        isSelected
+                          ? theme.colors.primary
+                          : theme.colors.textSecondary
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.statusOptionText,
+                        {
+                          color: isSelected
+                            ? theme.colors.primary
+                            : theme.colors.text,
+                          fontWeight: isSelected ? "800" : "500",
+                        },
+                      ]}
+                    >
+                      {statusOpt}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text
+              style={[
+                styles.inputLabel,
+                { color: theme.colors.text, marginTop: 14 },
+              ]}
+            >
+              Comments / Notes
+            </Text>
+            <TextInput
+              style={[
+                styles.modalCommentInput,
+                {
+                  color: theme.colors.text,
+                  backgroundColor: theme.colors.background,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+              value={statusComment}
+              onChangeText={setStatusComment}
+              placeholder="Enter your notes here..."
+              placeholderTextColor={theme.colors.textSecondary}
+              multiline
+              numberOfLines={3}
+              textAlignVertical="top"
+            />
+
+            <View style={styles.modalActionRow}>
+              <TouchableOpacity
+                style={[
+                  styles.modalCancelBtn,
+                  { borderColor: theme.colors.border },
+                ]}
+                onPress={handleCloseStatusModal}
+                disabled={isUpdatingStatus}
+              >
+                <Text
+                  style={{
+                    color: theme.colors.textSecondary,
+                    fontWeight: "600",
+                  }}
+                >
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.modalSubmitBtn,
+                  { backgroundColor: theme.colors.primary },
+                ]}
+                onPress={handleSubmitStatusUpdate}
+                disabled={isUpdatingStatus}
+              >
+                {isUpdatingStatus ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Text style={styles.modalSubmitText}>Submit Status</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={customAlert.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() =>
+          setCustomAlert((prev) => ({ ...prev, visible: false }))
+        }
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.customAlertCard,
+              {
+                backgroundColor: theme.colors.card || theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <View style={styles.alertIconWrap}>
+              <Icon
+                name={
+                  customAlert.type === "success"
+                    ? "checkmark-circle"
+                    : customAlert.type === "error"
+                    ? "alert-circle"
+                    : customAlert.type === "confirm"
+                    ? "help-circle"
+                    : "information-circle"
+                }
+                size={48}
+                color={
+                  customAlert.type === "success"
+                    ? "#16a34a"
+                    : customAlert.type === "error"
+                    ? "#dc2626"
+                    : theme.colors.primary
+                }
+              />
+            </View>
+
+            <Text style={[styles.alertTitle, { color: theme.colors.text }]}>
+              {customAlert.title}
+            </Text>
+
+            {customAlert.message ? (
+              <Text
+                style={[
+                  styles.alertMessage,
+                  { color: theme.colors.textSecondary },
+                ]}
+              >
+                {customAlert.message}
+              </Text>
+            ) : null}
+
+            <View style={styles.alertBtnRow}>
+              {customAlert.cancelText ? (
+                <TouchableOpacity
+                  style={[
+                    styles.alertCancelBtn,
+                    { borderColor: theme.colors.border },
+                  ]}
+                  onPress={
+                    customAlert.onCancel ||
+                    (() =>
+                      setCustomAlert((prev) => ({ ...prev, visible: false })))
+                  }
+                  activeOpacity={0.8}
+                >
+                  <Text
+                    style={[
+                      styles.alertCancelText,
+                      { color: theme.colors.textSecondary },
+                    ]}
+                  >
+                    {customAlert.cancelText}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              <TouchableOpacity
+                style={[
+                  styles.alertConfirmBtn,
+                  {
+                    backgroundColor:
+                      customAlert.type === "error"
+                        ? "#dc2626"
+                        : theme.colors.primary,
+                  },
+                ]}
+                onPress={
+                  customAlert.onConfirm ||
+                  (() =>
+                    setCustomAlert((prev) => ({ ...prev, visible: false })))
+                }
+                activeOpacity={0.8}
+              >
+                <Text style={styles.alertConfirmText}>
+                  {customAlert.confirmText || "OK"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -818,6 +1376,23 @@ const styles = StyleSheet.create({
     height: 34,
     backgroundColor: "rgba(255,255,255,0.22)",
     marginHorizontal: 22,
+  },
+  viewTabScroll: {
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 4,
+    gap: 8,
+  },
+  viewTabBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  viewTabText: {
+    fontSize: 13,
   },
   summaryGrid: {
     flexDirection: "row",
@@ -1055,6 +1630,13 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 8,
   },
+  statusBadgesRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexWrap: "wrap",
+    justifyContent: "flex-end",
+  },
   statusText: { fontSize: 11, fontWeight: "800" },
   customerName: {
     fontSize: 16,
@@ -1106,6 +1688,162 @@ const styles = StyleSheet.create({
   },
   noteLabel: { fontSize: 11, fontWeight: "800", marginBottom: 3 },
   noteText: { fontSize: 12, lineHeight: 17 },
+  pickupBtn: {
+    marginTop: 12,
+    height: 40,
+    borderRadius: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pickupBtnText: {
+    color: "#fff",
+    fontSize: 13,
+    fontWeight: "700",
+    marginLeft: 6,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 20,
+  },
+  modalCard: {
+    width: "100%",
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 18,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: "800",
+  },
+  modalSub: {
+    fontSize: 12,
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  inputLabel: {
+    fontSize: 13,
+    fontWeight: "700",
+    marginTop: 10,
+    marginBottom: 6,
+  },
+  statusDropdownWrap: {
+    gap: 8,
+  },
+  statusDropdownOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  statusOptionText: {
+    fontSize: 14,
+    marginLeft: 10,
+  },
+  modalCommentInput: {
+    borderRadius: 8,
+    borderWidth: 1,
+    padding: 12,
+    height: 80,
+    fontSize: 13,
+  },
+  modalActionRow: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 10,
+    marginTop: 18,
+  },
+  modalCancelBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  modalSubmitBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  modalSubmitText: {
+    color: "#fff",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  customAlertCard: {
+    width: "88%",
+    maxWidth: 340,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 22,
+    alignItems: "center",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  alertIconWrap: {
+    marginBottom: 10,
+  },
+  alertTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+    textAlign: "center",
+  },
+  alertMessage: {
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: "center",
+    marginTop: 6,
+    marginBottom: 16,
+  },
+  alertBtnRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 8,
+    width: "100%",
+  },
+  alertCancelBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  alertCancelText: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  alertConfirmBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  alertConfirmText: {
+    color: "#fff",
+    fontSize: 13,
+    fontWeight: "700",
+  },
   emptyWrap: {
     alignItems: "center",
     paddingHorizontal: 28,
